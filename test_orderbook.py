@@ -86,6 +86,29 @@ class TestOrderBook(unittest.TestCase):
         self.assertEqual(d["bids"], [(100, 10), (99, 5)])
         self.assertEqual(d["asks"], [(102, 7)])
 
+    def test_orders_lists_resting_limit_orders(self):
+        id1, _ = self.book.add_limit(BUY, 100, 10)
+        id2, _ = self.book.add_limit(BUY, 101, 5)
+        id3, _ = self.book.add_limit(BUY, 100, 3)
+        id4, _ = self.book.add_limit(SELL, 102, 7)
+        id5, _ = self.book.add_limit(SELL, 103, 2)
+        # Bids best first (price desc), then asks best first (price asc),
+        # FIFO within a level.
+        self.assertEqual(
+            [o.order_id for o in self.book.orders()],
+            [id2, id1, id3, id4, id5],
+        )
+        # show() prints every resting order.
+        shown = self.book.show()
+        for oid in (id1, id2, id3, id4, id5):
+            self.assertIn(f"#{oid}", shown)
+        # A cancelled order disappears from the listing.
+        self.book.cancel(id3)
+        self.assertEqual(
+            [o.order_id for o in self.book.orders()],
+            [id2, id1, id4, id5],
+        )
+
     def test_invalid_qty_raises(self):
         with self.assertRaises(ValueError):
             self.book.add_limit(BUY, 100, 0)

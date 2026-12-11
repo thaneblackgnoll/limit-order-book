@@ -105,6 +105,28 @@ class OrderBook:
             "asks": [(p, sum(o.qty for o in q.values())) for p, q in asks],
         }
 
+    def orders(self) -> list[Order]:
+        """All resting limit orders, best first: bids by price desc,
+        then asks by price asc, FIFO (arrival seq) within a level."""
+        out: list[Order] = []
+        for price in sorted(self._bids, reverse=True):
+            out.extend(sorted(self._bids[price].values(), key=lambda o: o.seq))
+        for price in sorted(self._asks):
+            out.extend(sorted(self._asks[price].values(), key=lambda o: o.seq))
+        return out
+
+    def show(self) -> str:
+        """A readable snapshot of the resting limit orders."""
+        lines = ["BIDS (best first):"]
+        for price in sorted(self._bids, reverse=True):
+            for o in sorted(self._bids[price].values(), key=lambda x: x.seq):
+                lines.append(f"  #{o.order_id} BUY  {o.qty} @ {o.price}")
+        lines.append("ASKS (best first):")
+        for price in sorted(self._asks):
+            for o in sorted(self._asks[price].values(), key=lambda x: x.seq):
+                lines.append(f"  #{o.order_id} SELL {o.qty} @ {o.price}")
+        return "\n".join(lines)
+
     def __len__(self) -> int:
         return len(self._orders)
 

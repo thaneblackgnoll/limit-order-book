@@ -11,6 +11,9 @@ microstructure and performance engineering for quantitative trading.
   price, earliest order at the best price first
 - Cancel by order id (O(1))
 - Best bid/ask, spread, mid-price, depth snapshot
+- Show the resting limit orders: `orders()` lists every resting order
+  (bids best first, then asks best first, FIFO within a level) and
+  `show()` prints a readable snapshot of the book
 
 ## Design
 
