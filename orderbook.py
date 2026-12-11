@@ -130,22 +130,103 @@ class OrderBook:
     def __len__(self) -> int:
         return len(self._orders)
 
+    def _available(self, side: int, price: int) -> int:
+        """Total resting qty on the opposite side that an order at
+        `price` could take (used for FOK fillability)."""
+        if side == BUY:
+            return sum(
+                o.qty for p, lvl in self._asks.items() if p <= price
+                for o in lvl.values()
+            )
+        return sum(
+            o.qty for p, lvl in self._bids.items() if p >= price
+            for o in lvl.values()
+        )
+
+    def _would_cross(self, side: int, price: int) -> bool:
+        if side == BUY:
+            best_ask = self.best_ask()
+            return best_ask is not None and price >= best_ask
+        best_bid = self.best_bid()
+        return best_bid is not None and price <= best_bid
+
+    def get_order(self, order_id: int) -> Order | None:
+        """The resting order with this id, or None if it is not on the book."""
+        return self._orders.get(order_id)
+
     # -- orders -------------------------------------------------------
 
-    def add_limit(self, side: int, price: int, qty: int):
-        """Add a limit order. Returns (order_id, trades)."""
+    def add_limit(self, side: int, price: int, qty: int,
+                  tif: str = "GTC", post_only: bool = False):
+        """Add a limit order. Returns (order_id, trades).
+
+        tif: "GTC" (good-til-cancelled, default — remainder rests),
+             "IOC" (immediate-or-cancel — remainder is cancelled, never rests),
+             "FOK" (fill-or-kill — fills in full immediately or not at all).
+        post_only: if True, the order is rejected (no trades, nothing rests)
+             when it would cross the opposite side and trade as a taker.
+        """
         if qty <= 0:
             raise ValueError("qty must be positive")
         if price <= 0:
             raise ValueError("price must be positive")
+        if tif not in ("GTC", "IOC", "FOK"):
+            raise ValueError("tif must be GTC, IOC or FOK")
         order_id = self._next_id
         self._next_id += 1
+        # Post-only: never trade as a taker.
+        if post_only and self._would_cross(side, price):
+            return order_id, []
+        # FOK: all or nothing.
+        if tif == "FOK" and self._available(side, price) < qty:
+            return order_id, []
         trades, remaining = self._match(side, price, qty, order_id)
         self.trades.extend(trades)
-        if remaining > 0:
+        # IOC never rests; GTC rests the remainder.
+        if remaining > 0 and tif == "GTC":
             order = Order(order_id, side, price, remaining, self._next_seq())
             self._rest(order)
         return order_id, trades
+
+    def modify(self, order_id: int, price: int | None = None,
+               qty: int | None = None) -> bool:
+        """Change a resting order's price and/or qty (cancel-replace).
+        Returns True on success, False if the order is not resting or
+        the new price would cross the opposite side (the order is left
+        unchanged). A price change or a qty increase loses time
+        priority (the order moves to the back of its level); a qty
+        decrease keeps its position."""
+        order = self._orders.get(order_id)
+        if order is None:
+            return False
+        new_price = price if price is not None else order.price
+        new_qty = qty if qty is not None else order.qty
+        if new_qty <= 0 or new_price <= 0:
+            return False
+        if self._would_cross(order.side, new_price):
+            return False
+        book = self._bids if order.side == BUY else self._asks
+        if new_price != order.price:
+            # Move to a new level: back of the queue, new sequence.
+            old_level = book[order.price]
+            del old_level[order.order_id]
+            if not old_level:
+                del book[order.price]
+            order.price = new_price
+            order.qty = new_qty
+            order.seq = self._next_seq()
+            self._rest(order)
+        elif new_qty > order.qty:
+            # Same level, qty increase loses priority: re-insert at back.
+            level = book[order.price]
+            del level[order.order_id]
+            order.qty = new_qty
+            order.seq = self._next_seq()
+            level[order.order_id] = order
+        else:
+            # Qty decrease (or no change): keep position, update in place.
+            order.qty = new_qty
+        return True
 
     def add_market(self, side: int, qty: int):
         """Add a market order. Returns (order_id, trades, unfilled_qty)."""

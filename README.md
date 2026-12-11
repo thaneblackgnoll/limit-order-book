@@ -7,6 +7,12 @@ microstructure and performance engineering for quantitative trading.
 ## What it does
 
 - Limit orders (buy/sell) and market orders
+- Time-in-force: GTC (rest, default), IOC (fill what you can, cancel the
+  rest), FOK (fill in full or not at all)
+- Post-only (maker-only): rejected rather than trading as a taker
+- Modify / cancel-replace: change a resting order's price or qty; a
+  price change or qty increase loses time priority, a qty decrease
+  keeps its place; a modify that would cross is rejected
 - Price-time priority matching: trades happen at the resting order's
   price, earliest order at the best price first
 - Cancel by order id (O(1))

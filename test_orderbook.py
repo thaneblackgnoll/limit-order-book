@@ -109,6 +109,76 @@ class TestOrderBook(unittest.TestCase):
             [id2, id1, id4, id5],
         )
 
+    def test_ioc_fills_what_it_can_then_cancels(self):
+        self.book.add_limit(SELL, 100, 5)
+        oid, trades = self.book.add_limit(BUY, 100, 10, tif="IOC")
+        self.assertEqual([t.qty for t in trades], [5])  # filled what it could
+        self.assertIsNone(self.book.get_order(oid))  # remainder cancelled
+        self.assertEqual(len(self.book), 0)
+
+    def test_ioc_with_no_cross_rests_nothing(self):
+        oid, trades = self.book.add_limit(BUY, 100, 10, tif="IOC")
+        self.assertEqual(trades, [])
+        self.assertIsNone(self.book.get_order(oid))
+
+    def test_fok_fills_in_full_or_not_at_all(self):
+        self.book.add_limit(SELL, 100, 5)
+        # Only 5 available at 100; a 10-lot FOK is killed with zero fills.
+        oid, trades = self.book.add_limit(BUY, 100, 10, tif="FOK")
+        self.assertEqual(trades, [])
+        self.assertIsNone(self.book.get_order(oid))
+        self.assertEqual(self.book.best_ask(), 100)  # resting ask untouched
+        # A 5-lot FOK fills in full.
+        _, trades = self.book.add_limit(BUY, 100, 5, tif="FOK")
+        self.assertEqual([t.qty for t in trades], [5])
+
+    def test_post_only_rejects_crossing(self):
+        self.book.add_limit(SELL, 100, 10)
+        # A buy at 100 would cross, so post-only rejects it: no trade, no rest.
+        oid, trades = self.book.add_limit(BUY, 100, 5, post_only=True)
+        self.assertEqual(trades, [])
+        self.assertIsNone(self.book.get_order(oid))
+        self.assertEqual(self.book.best_ask(), 100)
+        # A buy below the ask rests normally as a maker.
+        oid2, trades = self.book.add_limit(BUY, 99, 5, post_only=True)
+        self.assertEqual(trades, [])
+        self.assertIsNotNone(self.book.get_order(oid2))
+        self.assertEqual(self.book.best_bid(), 99)
+
+    def test_modify_qty_decrease_keeps_position(self):
+        id1, _ = self.book.add_limit(SELL, 100, 5)
+        id2, _ = self.book.add_limit(SELL, 100, 5)
+        self.assertTrue(self.book.modify(id1, qty=3))  # decrease, keeps place
+        _, trades = self.book.add_limit(BUY, 100, 4)
+        self.assertEqual(trades[0].sell_id, id1)  # still first
+        self.assertEqual(trades[0].qty, 3)
+
+    def test_modify_qty_increase_loses_position(self):
+        id1, _ = self.book.add_limit(SELL, 100, 5)
+        id2, _ = self.book.add_limit(SELL, 100, 5)
+        self.assertTrue(self.book.modify(id1, qty=8))  # increase, goes to back
+        _, trades = self.book.add_limit(BUY, 100, 6)
+        self.assertEqual(trades[0].sell_id, id2)  # id2 now first
+        self.assertEqual(trades[1].sell_id, id1)
+
+    def test_modify_price_change_moves_level_and_loses_position(self):
+        id1, _ = self.book.add_limit(SELL, 100, 5)
+        id2, _ = self.book.add_limit(SELL, 101, 5)
+        self.assertTrue(self.book.modify(id1, price=101))
+        self.assertEqual(self.book.depth()["asks"], [(101, 10)])
+        # id2 was at 101 first, so it still trades before id1.
+        _, trades = self.book.add_limit(BUY, 101, 6)
+        self.assertEqual(trades[0].sell_id, id2)
+        self.assertEqual(trades[1].sell_id, id1)
+
+    def test_modify_rejects_crossing_and_missing(self):
+        self.book.add_limit(SELL, 100, 5)
+        oid, _ = self.book.add_limit(BUY, 99, 5)
+        # A modify to a crossing price is rejected; the order is unchanged.
+        self.assertFalse(self.book.modify(oid, price=100))
+        self.assertEqual(self.book.get_order(oid).price, 99)
+        self.assertFalse(self.book.modify(99999, price=98))
+
     def test_invalid_qty_raises(self):
         with self.assertRaises(ValueError):
             self.book.add_limit(BUY, 100, 0)
